@@ -18,7 +18,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>Opensteel</string>
-  <key>CFBundleIdentifier</key><string>local.opensteel</string>
+  <key>CFBundleIdentifier</key><string>com.jetsmoke.opensteel</string>
   <key>CFBundleExecutable</key><string>Opensteel</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -29,5 +29,5 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 EOF
 # Identify the app by its bundle ID rather than its exact build, so macOS privacy
 # permissions (Input Monitoring) survive rebuilds.
-codesign --force --sign - -r='designated => identifier "local.opensteel"' "$APP"
+codesign --force --sign - -r='designated => identifier "com.jetsmoke.opensteel"' "$APP"
 echo "Built $(pwd)/$APP"

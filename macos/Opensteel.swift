@@ -471,7 +471,9 @@ final class Model: ObservableObject {
     @Published var connection: Connection = .none
     /// Whether the mouse was last seen over Bluetooth, kept across launches so a
     /// sleeping mouse still shows Bluetooth's fixed polling rate.
-    @Published var lastOnBluetooth = UserDefaults.standard.bool(forKey: "lastOnBluetooth")
+    // Before 0.2.0 the bundle ID was "local.opensteel"; fall back to what that build saved.
+    @Published var lastOnBluetooth = UserDefaults.standard.object(forKey: "lastOnBluetooth") as? Bool
+        ?? UserDefaults(suiteName: "local.opensteel")?.bool(forKey: "lastOnBluetooth") ?? false
     @Published var message = ""
     @Published var isError = false
     @Published var writeState: WriteState = .idle

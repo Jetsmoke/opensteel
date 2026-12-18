@@ -15,7 +15,14 @@ use tauri::{AppHandle, Manager, State};
 fn settings_path(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().app_data_dir().ok()?;
     std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join("settings.json"))
+    let path = dir.join("settings.json");
+    // Before 0.2.0 the app ID was "local.opensteel"; carry its saved settings over once.
+    if !path.exists() {
+        if let Some(old) = dir.parent().map(|p| p.join("local.opensteel").join("settings.json")) {
+            let _ = std::fs::copy(old, &path);
+        }
+    }
+    Some(path)
 }
 
 #[tauri::command]
