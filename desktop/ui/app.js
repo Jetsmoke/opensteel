@@ -28,6 +28,7 @@ const state = {
   battery: null,
   selected: null,
   hovered: null,
+  listening: null,  // the card waiting for a key press
   flashing: new Set(),
   writeState: "idle",  // idle | writing | saved
   message: "",
@@ -112,12 +113,17 @@ function buildCards(container, slots) {
     const card = document.createElement("div");
     card.className = "card";
     card.dataset.id = slot.id;
-    card.innerHTML = `<span class="slot"></span><span class="value"></span><select></select>`;
+    card.innerHTML = `<button class="listen"><span class="slot"></span><span class="value"></span></button>
+      <div class="picker-arrow" title="Choose from a list">${chevronIcon}<select></select></div>`;
     card.querySelector(".slot").textContent = slot.label;
     const select = card.querySelector("select");
     select.addEventListener("change", () => {
       setAction(slot.id, parseAction(select.value.replace(/^default:/, "")));
     });
+    select.setAttribute("aria-label", `${slot.label}: choose from a list`);
+    const listen = card.querySelector(".listen");
+    listen.title = "Click, then press a key";
+    listen.addEventListener("click", () => setListening(state.listening === slot.id ? null : slot.id));
     // The picker opening is the selection; key presses keep working while it's open.
     select.addEventListener("mousedown", () => { state.selected = slot.id; renderHighlights(); });
     card.addEventListener("mouseenter", () => { state.hovered = slot.id; renderHighlights(); });
@@ -236,9 +242,13 @@ function renderHeader() {
 }
 
 function renderCards() {
+  if (!editable()) state.listening = null;
   for (const card of document.querySelectorAll(".card")) {
     const id = card.dataset.id;
-    card.querySelector(".value").textContent = actionName(actionFor(id));
+    const listening = state.listening === id;
+    card.classList.toggle("listening", listening);
+    card.querySelector(".value").textContent = listening ? "Press a key…" : actionName(actionFor(id));
+    card.querySelector(".listen").disabled = !editable();
     const select = card.querySelector("select");
     select.disabled = !editable();
     fillPicker(select, id);
@@ -316,6 +326,33 @@ function markLightingDirty() {
   markDirty();
 }
 
+/** Makes a card wait for the key to bind, or stops waiting when `id` is null. */
+function setListening(id) {
+  state.listening = id;
+  if (id) state.selected = id;
+  renderCards();
+  renderHighlights();
+}
+
+/** Binds the pressed key to the waiting card. Every key counts, Escape included, so
+ *  clicking is what cancels. */
+function captureKey(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat) return;
+  const action = actionForKey(e);
+  if (!action) {
+    state.message = "The mouse can’t be set to that key. Try another one.";
+    state.isError = true;
+    renderActions();
+    return;
+  }
+  const id = state.listening;
+  state.listening = null;
+  setAction(id, action);
+  flash([id]);
+}
+
 function setAction(id, action) {
   state.settings.mapping[id] = action;
   markDirty();
@@ -378,6 +415,7 @@ function flash(ids) {
 function listenForPresses() {
   const matching = (action) => allSlots.map((s) => s.id).filter((id) => sameAction(actionFor(id), action));
   window.addEventListener("keydown", (e) => {
+    if (state.listening) { captureKey(e); return; }
     if (e.target.matches?.("input.number, input.hex") || !$("confirm").hidden) return;
     const action = actionForKey(e);
     const ids = action ? matching(action) : [];
@@ -385,7 +423,12 @@ function listenForPresses() {
     e.preventDefault();
     if (!e.repeat) flash(ids);
   }, true);
+  // Clicking anywhere else, or leaving the window, stops waiting for a key. A click on
+  // the waiting card itself is left to its own handler.
+  window.addEventListener("blur", () => { if (state.listening) setListening(null); });
   window.addEventListener("mousedown", (e) => {
+    const onWaitingCard = e.target.closest?.(".listen")?.parentElement.dataset.id === state.listening;
+    if (state.listening && !onWaitingCard) setListening(null);
     const action = actionForMouseButton(e.button);
     const ids = action ? matching(action) : [];
     if (!ids.length) return;
@@ -397,6 +440,8 @@ function listenForPresses() {
 // MARK: - Icons
 
 const lockIcon = `<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><rect x="0.5" y="5" width="9" height="6.5" rx="1.5" fill="currentColor"/><path d="M2.5 5V3.5a2.5 2.5 0 0 1 5 0V5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
+
+const chevronIcon = `<svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function batteryIcon(percent, charging) {
   const w = Math.max(1.5, 15 * percent / 100);

@@ -7,6 +7,7 @@ A simple tool to remap your Steelseries Aerox 9 mouse.
 **[Download for Windows, macOS or Linux](https://jetsmoke.github.io/opensteel/)**
 
 - Easily remap all keys and save them to memory
+- Set a button by pressing the key you want, or pick from a list
 - Works over USB, the 2.4 GHz dongle and Bluetooth.
 
 ## Linux

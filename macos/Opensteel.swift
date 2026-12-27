@@ -120,6 +120,30 @@ func actionName(_ a: ActionCode) -> String {
     return String(format: "Custom (0x%02X 0x%02X)", a.type, a.code)
 }
 
+/// macOS virtual key code → the HID usage the mouse would have to send for it.
+let usageForKeyCode: [UInt16: UInt8] = [
+    // Letters
+    0: 0x04, 11: 0x05, 8: 0x06, 2: 0x07, 14: 0x08, 3: 0x09, 5: 0x0A, 4: 0x0B, 34: 0x0C, 38: 0x0D,
+    40: 0x0E, 37: 0x0F, 46: 0x10, 45: 0x11, 31: 0x12, 35: 0x13, 12: 0x14, 15: 0x15, 1: 0x16,
+    17: 0x17, 32: 0x18, 9: 0x19, 13: 0x1A, 7: 0x1B, 16: 0x1C, 6: 0x1D,
+    // Numbers 1…9, 0
+    18: 0x1E, 19: 0x1F, 20: 0x20, 21: 0x21, 23: 0x22, 22: 0x23, 26: 0x24, 28: 0x25, 25: 0x26, 29: 0x27,
+    // Symbols: - = [ ] \ ; ' ` , . /
+    27: 0x2D, 24: 0x2E, 33: 0x2F, 30: 0x30, 42: 0x31, 41: 0x33, 39: 0x34, 50: 0x35, 43: 0x36, 47: 0x37, 44: 0x38,
+    // Return, escape, delete, tab, space, caps lock, forward delete
+    36: 0x28, 53: 0x29, 51: 0x2A, 48: 0x2B, 49: 0x2C, 57: 0x39, 117: 0x4C,
+    // Home, page up, end, page down, right, left, down, up
+    115: 0x4A, 116: 0x4B, 119: 0x4D, 121: 0x4E, 124: 0x4F, 123: 0x50, 125: 0x51, 126: 0x52,
+    // F1…F20
+    122: 0x3A, 120: 0x3B, 99: 0x3C, 118: 0x3D, 96: 0x3E, 97: 0x3F, 98: 0x40, 100: 0x41, 101: 0x42, 109: 0x43,
+    103: 0x44, 111: 0x45, 105: 0x68, 107: 0x69, 113: 0x6A, 106: 0x6B, 64: 0x6C, 79: 0x6D, 80: 0x6E, 90: 0x6F,
+    // Keypad / * - + Enter, 1…9, 0, .
+    75: 0x54, 67: 0x55, 78: 0x56, 69: 0x57, 76: 0x58, 83: 0x59, 84: 0x5A, 85: 0x5B, 86: 0x5C, 87: 0x5D,
+    88: 0x5E, 89: 0x5F, 91: 0x60, 92: 0x61, 82: 0x62, 65: 0x63,
+    // Left and right control, shift, option, command
+    59: 0xE0, 56: 0xE1, 58: 0xE2, 55: 0xE3, 62: 0xE4, 60: 0xE5, 61: 0xE6, 54: 0xE7,
+]
+
 // MARK: - Button slots
 
 struct Slot: Identifiable {
@@ -480,6 +504,8 @@ final class Model: ObservableObject {
     enum WriteState { case idle, writing, saved }
     @Published var selected: String?
     @Published var hovered: String?
+    /// The card waiting for a key press.
+    @Published var listening: String?
     @Published var flashing: Set<String> = []
     @Published var inputMonitoringGranted = true
     @Published var battery: (percent: Int, charging: Bool)?
@@ -521,13 +547,22 @@ final class Model: ObservableObject {
         }
 
         // Over Bluetooth the keys can't be seized, so swallow the ones that just
-        // came from the mouse before they reach this window.
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+        // came from the mouse before they reach this window. Keyboard presses go to the
+        // card waiting for one.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return event }
+                if event.type == .leftMouseDown {
+                    // Clicking anywhere else stops waiting for a key.
+                    if self.listening != nil && self.hovered != self.listening { self.listening = nil }
+                    return event
+                }
                 let held = self.buttonMask & ~0b11 != 0
-                guard held || Date().timeIntervalSince(self.lastMouseKeyEvent) < 0.3 else { return event }
-                return nil
+                if held || Date().timeIntervalSince(self.lastMouseKeyEvent) < 0.3 {
+                    return event.type == .flagsChanged ? event : nil
+                }
+                return self.captureKey(event) ? nil : event
             }
         }
 
@@ -536,7 +571,10 @@ final class Model: ObservableObject {
             MainActor.assumeIsolated { self?.hid.setCapture(true) }
         }
         center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hid.setCapture(false) }
+            MainActor.assumeIsolated {
+                self?.hid.setCapture(false)
+                self?.listening = nil
+            }
         }
 
         refresh()
@@ -549,6 +587,7 @@ final class Model: ObservableObject {
         let now = hid.connection()
         if now != connection { batteryTicks = 0; if now == .none { battery = nil } }
         connection = now
+        if !now.canEdit { listening = nil }
         if now != .none, (now == .bluetooth) != lastOnBluetooth {
             lastOnBluetooth = now == .bluetooth
             UserDefaults.standard.set(lastOnBluetooth, forKey: "lastOnBluetooth")
@@ -629,7 +668,38 @@ final class Model: ObservableObject {
         markDirty()
     }
 
+    /// Binds a pressed key to the waiting card. Every key counts, Escape included, so
+    /// clicking is what cancels. Returns whether the event was used up.
+    private func captureKey(_ event: NSEvent) -> Bool {
+        guard let id = listening else { return false }
+        if event.type == .flagsChanged {
+            // Modifiers report presses and releases alike; only a press leaves its flag set.
+            let flag: NSEvent.ModifierFlags
+            switch event.keyCode {
+            case 54, 55: flag = .command
+            case 56, 60: flag = .shift
+            case 58, 61: flag = .option
+            case 59, 62: flag = .control
+            case 57: flag = []  // caps lock reports once per press, with its flag toggled
+            default: return false  // fn, held to reach F1…F12
+            }
+            guard event.modifierFlags.contains(flag) else { return false }
+        } else {
+            guard event.type == .keyDown else { return false }
+            if event.isARepeat { return true }
+        }
+        guard let usage = usageForKeyCode[event.keyCode] else {
+            message = "The mouse can’t be set to that key. Try another one."
+            isError = true
+            return true
+        }
+        set(id, .key(usage))
+        flash([id])
+        return true
+    }
+
     func set(_ id: String, _ action: ActionCode) {
+        listening = nil
         settings.mapping[id] = action
         markDirty()
     }
@@ -1007,24 +1077,16 @@ struct SlotCard: View {
         let isFlashing = model.flashing.contains(slot.id)
         Group {
             if editable {
-                // The whole card is the menu button, not just the value text.
-                Menu {
-                    ForEach(actionCatalog) { group in
-                        Menu(group.name) {
-                            ForEach(group.options) { opt in
-                                Button(opt.name) { model.set(slot.id, opt.action) }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Default (\(actionName(slot.defaultAction)))") { model.set(slot.id, slot.defaultAction) }
+                // The card waits for a key press; the arrow at its side opens the menu.
+                Button {
+                    model.selected = slot.id
+                    model.listening = model.listening == slot.id ? nil : slot.id
                 } label: {
                     face
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .simultaneousGesture(TapGesture().onEnded { model.selected = slot.id })
+                .help("Click, then press a key")
+                .overlay(alignment: .trailing) { menu }
             } else {
                 face.onTapGesture { model.selected = slot.id }
             }
@@ -1041,17 +1103,47 @@ struct SlotCard: View {
         .animation(.easeOut(duration: 0.15), value: isFlashing)
     }
 
+    private var menu: some View {
+        Menu {
+            ForEach(actionCatalog) { group in
+                Menu(group.name) {
+                    ForEach(group.options) { opt in
+                        Button(opt.name) { model.set(slot.id, opt.action) }
+                    }
+                }
+            }
+            Divider()
+            Button("Default (\(actionName(slot.defaultAction)))") { model.set(slot.id, slot.defaultAction) }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Choose from a list")
+        .accessibilityLabel("\(slot.label): choose from a list")
+        .simultaneousGesture(TapGesture().onEnded { model.selected = slot.id; model.listening = nil })
+    }
+
     /// Label and value, centred, filling the card so every part of it is clickable.
     private var face: some View {
-        VStack(spacing: 3) {
+        let isListening = model.listening == slot.id
+        return VStack(spacing: 3) {
             Text(slot.label).font(.caption).foregroundStyle(.secondary)
-            Text(actionName(model.action(for: slot.id)))
+            Text(isListening ? "Press a key…" : actionName(model.action(for: slot.id)))
                 .font(.body.weight(.medium))
+                .foregroundStyle(isListening ? accent : Color.primary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, minHeight: 46)
         .padding(.vertical, 6)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 24)
         .contentShape(Rectangle())
     }
 }

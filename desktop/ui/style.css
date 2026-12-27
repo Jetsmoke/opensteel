@@ -85,24 +85,36 @@ h2 { margin: 0 0 0 4px; font-size: 13px; font-weight: 500; }
 
 .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 
-/* Key cards: the whole card opens the picker. */
+/* Key cards: the card waits for a key press, the arrow at its side opens the picker. */
 .card {
   position: relative;
   min-height: 50px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  padding: 6px;
   border-radius: 8px;
   background: var(--card);
   border: 1px solid var(--card-border);
   transition: background 0.1s, border-color 0.1s, box-shadow 0.1s;
 }
+.card .listen, .card .listen:hover:not(:disabled) { background: none; }
+.card .listen {
+  width: 100%; height: 100%; padding: 6px 24px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+}
+.card .listen:disabled { opacity: 1; }
 .card .slot { font-size: 11px; color: var(--secondary); }
 .card .value { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.card.listening .value { color: var(--accent); }
+.picker-arrow {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 24px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--secondary); border-radius: 0 7px 7px 0;
+}
+.picker-arrow:hover { color: var(--text); background: var(--control); }
+.picker-arrow:focus-within { color: var(--accent); }
+.picker-arrow:has(select:disabled) { display: none; }
 .card select {
   position: absolute; inset: 0; width: 100%; height: 100%;
   opacity: 0; cursor: pointer; border: 0; appearance: none;
 }
-.card select:disabled { cursor: default; }
 .card.hovered { background: color-mix(in srgb, var(--accent) 6%, var(--card)); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .card.selected { background: color-mix(in srgb, var(--accent) 18%, var(--card)); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .card.flashing { background: color-mix(in srgb, var(--accent) 40%, var(--card)); }
