@@ -1,6 +1,6 @@
 [package]
 name = "opensteel"
-version = "0.2.0"
+version = "0.3.0"
 description = "A simple tool to remap your Steelseries Aerox 9 mouse"
 edition = "2021"
 
