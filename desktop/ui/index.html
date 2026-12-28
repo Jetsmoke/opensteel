@@ -18,6 +18,16 @@
 
     <div class="view3d"><canvas id="mouse3d"></canvas></div>
 
+    <section>
+      <h2>Profiles</h2>
+      <div class="box profiles">
+        <span id="profile-empty" class="profile-empty">Save the side buttons to switch back to them later.</span>
+        <div id="profile-list" class="profile-list"></div>
+        <button id="profile-save" title="Save side buttons 1 to 12 as a profile">Save…</button>
+        <button id="profile-share" title="Copy your profiles to another device">Copy or paste…</button>
+      </div>
+    </section>
+
     <section class="box"><div id="side-grid" class="grid"></div></section>
 
     <section>
@@ -68,6 +78,43 @@
         <button id="confirm-reset" class="destructive">Reset</button>
       </div>
     </div>
+  </div>
+
+  <div id="save-dialog" class="modal" hidden>
+    <form class="dialog" role="dialog" aria-labelledby="save-title">
+      <p id="save-title" class="dialog-title">Save the side buttons as a profile</p>
+      <input id="save-name" class="text" maxlength="24" placeholder="Name" aria-label="Name" autocomplete="off" spellcheck="false">
+      <p id="save-note" class="dialog-body"></p>
+      <div class="dialog-buttons">
+        <button type="button" data-close>Cancel</button>
+        <button id="save-confirm" class="primary">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="share-dialog" class="modal" hidden>
+    <form class="dialog" role="dialog" aria-labelledby="share-title">
+      <p id="share-title" class="dialog-title">Use your profiles on another device</p>
+      <p class="dialog-body">Copy them here, then paste them into Opensteel on the other device. A profile with the same name is replaced.</p>
+      <button type="button" id="share-copy">Copy My Profiles</button>
+      <textarea id="share-text" class="text" rows="4" placeholder="Paste profiles from another device" aria-label="Paste profiles from another device" spellcheck="false"></textarea>
+      <p id="share-note" class="dialog-body"></p>
+      <div class="dialog-buttons">
+        <button type="button" data-close>Close</button>
+        <button id="share-add" class="primary">Add Pasted Profiles</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="delete-dialog" class="modal" hidden>
+    <form class="dialog" role="alertdialog" aria-labelledby="delete-title">
+      <p id="delete-title" class="dialog-title"></p>
+      <p class="dialog-body">The mouse keeps the buttons it has now.</p>
+      <div class="dialog-buttons">
+        <button type="button" data-close>Cancel</button>
+        <button class="destructive">Delete</button>
+      </div>
+    </form>
   </div>
 
   <script type="module" src="app.js"></script>

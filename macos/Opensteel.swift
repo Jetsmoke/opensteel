@@ -498,6 +498,9 @@ final class Model: ObservableObject {
     // Before 0.2.0 the bundle ID was "local.opensteel"; fall back to what that build saved.
     @Published var lastOnBluetooth = UserDefaults.standard.object(forKey: "lastOnBluetooth") as? Bool
         ?? UserDefaults(suiteName: "local.opensteel")?.bool(forKey: "lastOnBluetooth") ?? false
+    @Published private(set) var profiles = ProfileList()
+    /// Name of the profile picked last.
+    @Published private(set) var pickedProfile: String?
     @Published var message = ""
     @Published var isError = false
     @Published var writeState: WriteState = .idle
@@ -525,6 +528,7 @@ final class Model: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("settings.json")
     }()
+    private static let profilesURL = storeURL.deletingLastPathComponent().appendingPathComponent("profiles.json")
 
     init() {
         if let data = try? Data(contentsOf: Self.storeURL),
@@ -532,6 +536,7 @@ final class Model: ObservableObject {
             settings = saved
             settings.mapping.merge(defaultMapping) { saved, _ in saved }
         }
+        profiles = ProfileList(contentsOf: Self.profilesURL)
 
         if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeUnknown {
             IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
@@ -702,6 +707,70 @@ final class Model: ObservableObject {
         listening = nil
         settings.mapping[id] = action
         markDirty()
+    }
+
+    // MARK: Profiles
+
+    /// The profile whose buttons are the ones shown: the one picked last if it still matches.
+    var currentProfile: Profile? {
+        let matching = profiles.profiles.filter { $0.matches(settings.mapping) }
+        return matching.first { $0.name == pickedProfile } ?? matching.first
+    }
+
+    /// Fills in a profile's buttons; like any other change, they reach the mouse on writing.
+    func pick(_ profile: Profile) {
+        pickedProfile = profile.name
+        listening = nil
+        guard !profile.matches(settings.mapping) else { return }
+        settings.mapping.merge(profile.mapping) { _, new in new }
+        message = "“\(profile.name)” is filled in. Click “Write to Mouse” to apply."
+        isError = false
+    }
+
+    func saveProfile(named typed: String) {
+        let name = Profile.cleanName(typed)
+        guard !name.isEmpty else { return }
+        let sides = Dictionary(uniqueKeysWithValues: sideSlots.map { ($0.id, action(for: $0.id)) })
+        if update({ $0.save(Profile(name: name, mapping: sides)) }) {
+            pickedProfile = name
+            message = "Saved the profile “\(name)”."
+        }
+    }
+
+    func delete(_ profile: Profile) {
+        if update({ $0.profiles.removeAll { $0.id == profile.id } }), pickedProfile == profile.name { pickedProfile = nil }
+    }
+
+    func copyProfiles() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(profiles.text, forType: .string)
+        message = "Copied. Paste them into Opensteel on the other device."
+        isError = false
+    }
+
+    func pasteProfiles() {
+        guard let text = NSPasteboard.general.string(forType: .string), let pasted = ProfileList(text: text) else {
+            message = "The clipboard has no Opensteel profiles."
+            isError = true
+            return
+        }
+        if update({ list in pasted.profiles.forEach { list.save($0) } }) {
+            message = "Added \(pasted.profiles.map { "“\($0.name)”" }.joined(separator: ", "))."
+        }
+    }
+
+    @discardableResult
+    private func update(_ change: (inout ProfileList) -> Void) -> Bool {
+        var changed = profiles
+        change(&changed)
+        do { try changed.write(to: Self.profilesURL) } catch {
+            message = "Couldn’t save the profiles: \(error.localizedDescription)"
+            isError = true
+            return false
+        }
+        profiles = changed
+        isError = false
+        return true
     }
 
     func resetDefaults() {
@@ -1311,6 +1380,107 @@ struct PollingView: View {
     }
 }
 
+/// Children side by side, wrapping onto new lines.
+struct WrappingRow: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (points, height) = arrange(subviews, width: proposal.width ?? .infinity)
+        let right = zip(points, subviews).map { $0.x + $1.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: proposal.width ?? right, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (point, view) in zip(arrange(subviews, width: bounds.width).points, subviews) {
+            view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], height: CGFloat) {
+        var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            line = max(line, size.height)
+        }
+        return (points, y + line)
+    }
+}
+
+struct ProfilesView: View {
+    @ObservedObject var model: Model
+    let editable: Bool
+    @State private var naming = false
+    @State private var name = ""
+    @State private var deleting: Profile?
+
+    var body: some View {
+        let current = model.currentProfile
+        HStack(alignment: .top, spacing: 8) {
+            if model.profiles.profiles.isEmpty {
+                Text("Save the side buttons to switch back to them later.")
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+                Spacer(minLength: 0)
+            } else {
+                WrappingRow {
+                    ForEach(model.profiles.profiles) { (profile: Profile) in
+                        chip(profile, isCurrent: profile == current)
+                    }
+                }
+            }
+            Button("Save…") {
+                // Suggest the profile being changed, so saving over it is the quick path.
+                name = current?.name ?? model.pickedProfile ?? ""
+                naming = true
+            }
+            .disabled(!editable)
+            .help("Save side buttons 1 to 12 as a profile")
+            Menu("Copy or Paste") {
+                Button("Copy My Profiles") { model.copyProfiles() }.disabled(model.profiles.profiles.isEmpty)
+                Button("Paste Profiles") { model.pasteProfiles() }
+            }
+            .fixedSize()
+            .help("Use your profiles on another device")
+        }
+        .padding(6)
+        .alert("Save the side buttons as a profile", isPresented: $naming) {
+            TextField("Name", text: $name)
+            Button("Save") { model.saveProfile(named: name) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves side buttons 1 to 12. A profile with the same name is replaced.")
+        }
+        .alert("Delete the profile “\(deleting?.name ?? "")”?",
+               isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+               presenting: deleting) { profile in
+            Button("Delete", role: .destructive) { model.delete(profile) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The mouse keeps the buttons it has now.")
+        }
+    }
+
+    private func chip(_ profile: Profile, isCurrent: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button(profile.name) { model.pick(profile) }
+                .disabled(!editable)
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            Button { deleting = profile } label: { Image(systemName: "xmark").font(.caption2) }
+                .foregroundStyle(.secondary)
+                .help("Delete “\(profile.name)”")
+                .accessibilityLabel("Delete “\(profile.name)”")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(isCurrent ? accent.opacity(0.18) : Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(isCurrent ? accent : Color.secondary.opacity(0.2)))
+    }
+}
+
 struct ContentView: View {
     @StateObject var model = Model()
     @State private var confirmingReset = false
@@ -1333,6 +1503,8 @@ struct ContentView: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.07)))
                 if !model.inputMonitoringGranted { permissionHint }
             }
+
+            GroupBox("Profiles") { ProfilesView(model: model, editable: editable) }
 
             GroupBox {
                 LazyVGrid(columns: columns, spacing: 8) {

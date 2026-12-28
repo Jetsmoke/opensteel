@@ -142,6 +142,18 @@ impl Settings {
     }
 }
 
+/// A named button layout, kept in profiles.json. The format is described in ui/profiles.js.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub mapping: BTreeMap<String, ActionCode>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct ProfileList {
+    pub profiles: Vec<Profile>,
+}
+
 /// "FF8800" or "#ff8800" → (255, 136, 0); None unless exactly six hex digits.
 pub fn rgb_from_hex(hex: &str) -> Option<(u8, u8, u8)> {
     let digits = hex.strip_prefix('#').unwrap_or(hex);

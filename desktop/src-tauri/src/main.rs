@@ -8,7 +8,7 @@ mod hid;
 mod protocol;
 
 use hid::{Battery, Connection, Hid};
-use protocol::Settings;
+use protocol::{Profile, ProfileList, Settings};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
@@ -61,6 +61,30 @@ async fn write_settings(app: AppHandle, hid: State<'_, Hid>, settings: Settings,
     Ok(())
 }
 
+/// The saved profiles. A damaged file is set aside, not overwritten.
+#[tauri::command]
+fn load_profiles(app: AppHandle) -> Vec<Profile> {
+    let Some(path) = settings_path(&app).map(|p| p.with_file_name("profiles.json")) else { return Vec::new() };
+    let Ok(data) = std::fs::read(&path) else { return Vec::new() };
+    match serde_json::from_slice::<ProfileList>(&data) {
+        Ok(list) => list.profiles,
+        Err(_) => {
+            let _ = std::fs::rename(&path, path.with_file_name("profiles.json.bad"));
+            Vec::new()
+        }
+    }
+}
+
+#[tauri::command]
+fn save_profiles(app: AppHandle, profiles: Vec<Profile>) -> Result<(), String> {
+    let failed = |e: String| format!("Couldn't save the profiles: {e}");
+    let path = settings_path(&app).ok_or_else(|| failed("no settings folder".into()))?.with_file_name("profiles.json");
+    let json = serde_json::to_vec(&ProfileList { profiles }).map_err(|e| failed(e.to_string()))?;
+    // Written beside it first, so a failed write can't lose the profiles already saved.
+    let new = path.with_file_name("profiles.json.new");
+    std::fs::write(&new, json).and_then(|_| std::fs::rename(&new, &path)).map_err(|e| failed(e.to_string()))
+}
+
 /// The system accent colour as "#rrggbb", where the platform has one.
 #[tauri::command]
 fn accent_colour() -> Option<String> {
@@ -96,6 +120,8 @@ fn main() {
             load_settings,
             default_settings,
             write_settings,
+            load_profiles,
+            save_profiles,
             accent_colour
         ])
         .run(tauri::generate_context!())

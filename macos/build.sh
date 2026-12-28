@@ -8,7 +8,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ../model/Aerox9.mesh "$APP/Contents/Resources/"
 # One binary for Apple silicon and Intel, running on macOS 13 and later.
 for arch in arm64 x86_64; do
-  swiftc -O -swift-version 5 -parse-as-library -target "$arch-apple-macos13.0" Opensteel.swift -o "/tmp/opensteel-$arch"
+  swiftc -O -swift-version 5 -parse-as-library -target "$arch-apple-macos13.0" Opensteel.swift ../shared/Profiles.swift -o "/tmp/opensteel-$arch"
 done
 lipo -create /tmp/opensteel-arm64 /tmp/opensteel-x86_64 -output "$APP/Contents/MacOS/Opensteel"
 rm -f /tmp/opensteel-arm64 /tmp/opensteel-x86_64

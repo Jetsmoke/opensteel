@@ -8,6 +8,7 @@ A simple tool to remap your Steelseries Aerox 9 mouse.
 
 - Easily remap all keys and save them to memory
 - Set a button by pressing the key you want, or pick from a list
+- Save button layouts as profiles, and copy them to your other devices
 - Works over USB, the 2.4 GHz dongle and Bluetooth.
 
 ## Linux

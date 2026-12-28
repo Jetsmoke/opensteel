@@ -6,6 +6,9 @@ import {
   actionCatalog, actionName, actionValue, parseAction, sameAction, DISABLED,
   mainSlots, sideSlotsInGridOrder, allSlots, actionForKey, actionForMouseButton, isMouseClick,
 } from "./catalog.js";
+import {
+  cleanName, withProfile, matches, exportText, importText,
+} from "./profiles.js";
 import { MouseModel3D } from "./model3d.js";
 
 const tauri = window.__TAURI__;
@@ -24,6 +27,8 @@ const NO_ACCESS_MESSAGE = "Linux needs a udev rule to reach the mouse. Install t
 const state = {
   settings: null,
   defaults: null,
+  profiles: [],
+  profile: null,    // name of the one picked last
   connection: "none",
   battery: null,
   selected: null,
@@ -50,8 +55,11 @@ let model3d;
 async function start() {
   const accent = (await invoke("accent_colour").catch(() => null)) || getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
   document.documentElement.style.setProperty("--accent", accent);
-  [state.settings, state.defaults] = await Promise.all([invoke("load_settings"), invoke("default_settings")]);
+  [state.settings, state.defaults, state.profiles] = await Promise.all([
+    invoke("load_settings"), invoke("default_settings"), invoke("load_profiles"),
+  ]);
 
+  buildProfiles();
   buildCards($("side-grid"), sideSlotsInGridOrder);
   buildCards($("main-grid"), mainSlots);
   buildSliders();
@@ -213,10 +221,100 @@ function buildActions() {
   $("write").addEventListener("click", writeToMouse);
 }
 
+function buildProfiles() {
+  $("profile-save").addEventListener("click", () => {
+    // Suggest the profile being changed, so saving over it is the quick path.
+    $("save-name").value = currentProfile()?.name ?? state.profile ?? "";
+    renderSaveNote();
+    openDialog("save-dialog", "save-name");
+    $("save-name").select();
+  });
+  $("save-name").addEventListener("input", renderSaveNote);
+  onSubmit("save-dialog", async () => {
+    const name = cleanName($("save-name").value);
+    if (!name) return;
+    const mapping = Object.fromEntries(sideSlotsInGridOrder.map(({ id }) => [id, actionFor(id)]));
+    if (await saveProfiles(withProfile(state.profiles, { name, mapping }))) state.profile = name;
+    closeDialog("save-dialog");
+    render();
+  });
+
+  $("profile-share").addEventListener("click", () => {
+    $("share-text").value = "";
+    $("share-note").textContent = "";
+    $("share-copy").disabled = !state.profiles.length;
+    $("share-add").disabled = true;
+    openDialog("share-dialog", "share-text");
+  });
+  $("share-copy").addEventListener("click", async () => {
+    const copied = await copyText(exportText(state.profiles));
+    $("share-note").textContent = copied ? "Copied." : "Couldn’t reach the clipboard.";
+  });
+  $("share-text").addEventListener("input", (e) => {
+    $("share-note").textContent = "";
+    $("share-add").disabled = !e.target.value.trim();
+  });
+  onSubmit("share-dialog", async () => {
+    const found = importText($("share-text").value);
+    if (!found) { $("share-note").textContent = "That isn’t a copy of Opensteel profiles."; return; }
+    if (await saveProfiles(found.reduce(withProfile, state.profiles))) {
+      showMessage(`Added ${found.map((p) => `“${p.name}”`).join(", ")}.`);
+    }
+    closeDialog("share-dialog");
+    render();
+  });
+
+  onSubmit("delete-dialog", async () => {
+    if (await saveProfiles(state.profiles.filter((p) => p.name !== state.deleting)) && state.profile === state.deleting) {
+      state.profile = null;
+    }
+    closeDialog("delete-dialog");
+    render();
+  });
+
+  for (const button of document.querySelectorAll("[data-close]")) {
+    button.addEventListener("click", () => closeDialog(button.closest(".modal").id));
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !state.listening) document.querySelectorAll(".modal").forEach((m) => { m.hidden = true; });
+  });
+}
+
+function openDialog(id, focus) {
+  setListening(null);
+  $(id).hidden = false;
+  $(focus)?.focus();
+}
+const closeDialog = (id) => { $(id).hidden = true; };
+const dialogOpen = () => document.querySelector(".modal:not([hidden])") !== null;
+
+function onSubmit(id, action) {
+  $(id).querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); action(); });
+}
+
+function renderSaveNote() {
+  const name = cleanName($("save-name").value);
+  const taken = state.profiles.find((p) => p.name.toLowerCase() === name.toLowerCase());
+  $("save-confirm").disabled = !name;
+  $("save-note").textContent = taken ? `Replaces “${taken.name}”.` : "Saves side buttons 1 to 12. Nothing else is part of it.";
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* try the older way */ }
+  const area = document.createElement("textarea");
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  const copied = document.execCommand("copy");
+  area.remove();
+  return copied;
+}
+
 // MARK: - Rendering
 
 function render() {
   renderHeader();
+  renderProfiles();
   renderCards();
   renderSliders();
   renderLighting();
@@ -239,6 +337,44 @@ function renderHeader() {
     battery.title = charging ? "Charging" : "Battery";
     battery.innerHTML = `${batteryIcon(percent, charging)}<span>${percent}%</span>`;
   }
+}
+
+/** The profile whose buttons are the ones shown: the one picked last if it still matches. */
+function currentProfile() {
+  const matching = state.profiles.filter((p) => matches(p, state.settings.mapping));
+  return matching.find((p) => p.name === state.profile) ?? matching[0] ?? null;
+}
+
+function renderProfiles() {
+  const current = currentProfile();
+  const list = $("profile-list");
+  const height = list.offsetHeight;
+  list.replaceChildren(...state.profiles.map((profile) => {
+    const chip = document.createElement("span");
+    chip.className = `profile${profile === current ? " current" : ""}`;
+    const pick = document.createElement("button");
+    pick.textContent = profile.name;
+    pick.disabled = !editable();
+    pick.setAttribute("aria-pressed", String(profile === current));
+    pick.addEventListener("click", () => pickProfile(profile));
+    chip.append(pick);
+    const remove = document.createElement("button");
+    remove.className = "remove";
+    remove.textContent = "×";
+    remove.title = `Delete “${profile.name}”`;
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("click", () => {
+      state.deleting = profile.name;
+      $("delete-title").textContent = `Delete the profile “${profile.name}”?`;
+      openDialog("delete-dialog");
+      $("delete-dialog").querySelector("[data-close]").focus();
+    });
+    chip.append(remove);
+    return chip;
+  }));
+  $("profile-empty").hidden = state.profiles.length > 0;
+  $("profile-save").disabled = !editable();
+  if (height && list.offsetHeight !== height) fitWindow();
 }
 
 function renderCards() {
@@ -356,7 +492,35 @@ function captureKey(e) {
 function setAction(id, action) {
   state.settings.mapping[id] = action;
   markDirty();
+  renderProfiles();
   renderCards();
+}
+
+/** Fills in a profile's buttons; like any other change, they reach the mouse on writing. */
+function pickProfile(profile) {
+  state.profile = profile.name;
+  state.listening = null;
+  if (matches(profile, state.settings.mapping)) { render(); return; }
+  Object.assign(state.settings.mapping, structuredClone(profile.mapping));
+  showMessage(`“${profile.name}” is filled in. Click “Write to Mouse” to apply.`);
+  render();
+}
+
+async function saveProfiles(profiles) {
+  try {
+    await invoke("save_profiles", { profiles });
+    state.profiles = profiles;
+    return true;
+  } catch (e) {
+    showMessage(String(e), true);
+    return false;
+  }
+}
+
+function showMessage(text, isError = false) {
+  state.message = text;
+  state.isError = isError;
+  renderActions();
 }
 
 function resetDefaults() {
@@ -416,7 +580,7 @@ function listenForPresses() {
   const matching = (action) => allSlots.map((s) => s.id).filter((id) => sameAction(actionFor(id), action));
   window.addEventListener("keydown", (e) => {
     if (state.listening) { captureKey(e); return; }
-    if (e.target.matches?.("input.number, input.hex") || !$("confirm").hidden) return;
+    if (e.target.matches?.("input.number, input.hex") || dialogOpen()) return;
     const action = actionForKey(e);
     const ids = action ? matching(action) : [];
     if (!ids.length) return;
@@ -458,7 +622,7 @@ function readStored(key) { try { return localStorage.getItem(key); } catch { ret
 function writeStored(key, value) { try { localStorage.setItem(key, value); } catch { /* not kept */ } }
 
 /** A stand-in mouse for opening the page in a browser. */
-async function previewInvoke(command) {
+async function previewInvoke(command, args) {
   const sample = {
     mapping: {
       S1: { type: 81, code: 58 }, S2: { type: 81, code: 59 }, S3: { type: 81, code: 60 }, S4: { type: 81, code: 62 },
@@ -477,6 +641,8 @@ async function previewInvoke(command) {
     case "accent_colour": return null;
     case "load_settings": return params.has("defaults") ? defaults : sample;
     case "default_settings": return defaults;
+    case "load_profiles": return JSON.parse(readStored("profiles") ?? "[]");
+    case "save_profiles": writeStored("profiles", JSON.stringify(args.profiles)); return null;
     case "connection": return params.get("connection") ?? "usb";
     case "battery": return { percent: 95, charging: false };
     case "write_settings": await new Promise((r) => setTimeout(r, 600)); return null;
